@@ -51,7 +51,9 @@ export function doctorCommand(): Command {
       }
       if (profile.appKey) {
         const src = profile.sources.appKey === "env" ? "env CURVET_APP_KEY" : "profile";
-        if (/^(app_|cvt_app_)/.test(profile.appKey)) {
+        // sk_curvet_…: a secret key (the console's "New API key"); app_…: the
+        // legacy app key, which still works.
+        if (/^(sk_curvet_|app_|cvt_app_)/.test(profile.appKey)) {
           add("ok", `app key ${maskKey(profile.appKey)} (${src})`);
         } else {
           add("warn", `app key ${maskKey(profile.appKey)} has an unexpected prefix (${src})`);

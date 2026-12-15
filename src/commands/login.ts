@@ -5,7 +5,7 @@ import { Command } from "commander";
 import pc from "picocolors";
 import { Curvet, DeviceFlowPending, type CliScope } from "@curvet/sdk";
 import { loadConfig, saveConfig, resolveProfile } from "../config.js";
-import { makeClient } from "../client.js";
+import { makeClient, v1Root } from "../client.js";
 import { maskKey, ok, warn, printJson } from "../output.js";
 
 /** Plain-language grants, so nobody approves a slug they did not read. */
@@ -243,9 +243,12 @@ export function loginCommand(): Command {
       // person signing in. The bug was never checking. So: check, and when it
       // belongs to somebody else, replace it and say so out loud — a credential
       // swapped underneath you is exactly the thing to be told about.
-      const owned = await listOwnedAppKeys(name);
-      if (existingKey && owned && !owned.includes(existingKey)) {
-        const replacement = result.defaultApp?.appKey ?? owned[0];
+      const owned = await listOwnedApps(name);
+      const foreign = existingKey && owned ? await keyIsForeign(existingKey, owned, profile.baseURL) : false;
+      if (foreign && existingKey) {
+        // A key of this account's own comes next (saveLoginKey) when there is
+        // no first app to fall back on.
+        const replacement = result.defaultApp?.appKey;
         const fresh = await loadConfig();
         if (replacement) {
           fresh.profiles[name] = { ...fresh.profiles[name], appKey: replacement };
@@ -258,14 +261,29 @@ export function loginCommand(): Command {
             `the app key saved here belonged to a different account (${maskKey(existingKey)}).\n` +
               (replacement
                 ? `  Replaced with this account's key ${maskKey(replacement)}.`
-                : "  Removed it — create one with `curvet apps create <name>`.") +
+                : "  Removed it.") +
               "\n  Until now, `balance`, `chat` and `image` were using that other account.",
           ),
         );
       }
 
+      // `balance`, `chat` and `image` need an API key, and the server only hands
+      // one back (defaultApp) when it had to create the account's FIRST app. An
+      // account that already had apps (made a key in the console first, which is
+      // what most people do) came away signed in but unable to chat. So: when the
+      // profile still has no key, make a secret key (sk_curvet_…) on one of the
+      // account's apps, named for this machine, billed like this login.
+      const saved = (await loadConfig()).profiles[name]?.appKey
+        ? null
+        : await saveLoginKey(name, deviceName, result.token, owned, profile.baseURL, result.scopes);
+
       if (opts.json) {
-        printJson({ ...result, token: maskKey(result.token), profile: name });
+        printJson({
+          ...result,
+          token: maskKey(result.token),
+          profile: name,
+          ...(saved && "key" in saved ? { savedKey: maskKey(saved.key), savedKeyApp: saved.appName } : {}),
+        });
         return;
       }
 
@@ -293,23 +311,99 @@ export function loginCommand(): Command {
         );
         console.log(pc.dim(`  ${maskKey(result.defaultApp.appKey)} — try \`curvet chat "hello"\``));
       }
+      if (saved && "key" in saved) {
+        console.log(ok(`saved an API key for chat, image and balance (on your app "${saved.appName}")`));
+        console.log(pc.dim(`  ${maskKey(saved.key)} — bills like this login · try \`curvet chat "hello"\``));
+      } else if (saved) {
+        console.log(warn(`no API key saved: ${saved.reason}`));
+        console.log(pc.dim("  `balance`, `chat` and `image` need one: run `curvet auth login` and paste a key from curvet.in/console/api-keys"));
+      }
     });
 }
 
+type OwnedApp = { id: string; name: string; appKey?: string };
+
 /**
- * The app keys this account owns, or null when we could not ask.
+ * The apps this account owns, or null when we could not ask.
  *
  * Null and empty mean different things: null is "no answer", which must not be
  * read as "the key you have is foreign". A network blip should never delete
  * somebody's credential.
  */
-async function listOwnedAppKeys(profileName: string): Promise<string[] | null> {
+async function listOwnedApps(profileName: string): Promise<OwnedApp[] | null> {
   try {
     const client = makeClient(await resolveProfile(profileName));
     const apps = await client.apps.list();
-    return apps.map((a) => a.appKey).filter((k): k is string => typeof k === "string");
+    return apps.map((a) => ({ id: String(a._id), name: a.name, appKey: typeof a.appKey === "string" ? a.appKey : undefined }));
   } catch {
     return null;
+  }
+}
+
+/**
+ * Does the saved key belong to some OTHER account? A legacy app key is one of
+ * the apps' own keys. A secret key (sk_curvet_…) is stored only as a hash, so
+ * ask the API which app it belongs to (GET /playground/models names it). No
+ * answer is "not foreign": never delete a credential on a blip.
+ */
+export async function keyIsForeign(key: string, owned: OwnedApp[], baseURL?: string): Promise<boolean> {
+  if (!key.startsWith("sk_curvet_")) return !owned.some((a) => a.appKey === key);
+  try {
+    const res = await fetch(`${v1Root(baseURL)}/playground/models`, { headers: { "x-app-key": key } });
+    if (res.status === 401) return true; // revoked or unknown: not a key this account can use
+    if (!res.ok) return false;
+    const appId = ((await res.json()) as { key?: { appId?: string } })?.key?.appId;
+    return typeof appId === "string" ? !owned.some((a) => a.id === appId) : false;
+  } catch {
+    return false;
+  }
+}
+
+/** The name `curvet login` gives the key it saves, one per machine. */
+export function loginKeyName(deviceName: string): string {
+  return `cli: ${deviceName}`.slice(0, 100);
+}
+
+/**
+ * Make a secret key for this machine on one of the account's apps (the one
+ * named "CLI" if there is one) and save it to the profile. A key this machine
+ * saved before, by the same name, is revoked first, so logging in again does
+ * not pile keys up. Billed like the login that made it (the server's rule).
+ */
+async function saveLoginKey(
+  profileName: string,
+  deviceName: string,
+  token: string,
+  owned: OwnedApp[] | null,
+  baseURL: string | undefined,
+  scopes: string[],
+): Promise<{ key: string; appName: string } | { reason: string }> {
+  if (!scopes.includes("apps:keys")) return { reason: "this login was not granted apps:keys" };
+  if (!owned) return { reason: "could not list your apps" };
+  const app = owned.find((a) => a.name === "CLI") ?? owned[0];
+  if (!app) return { reason: "this account has no apps yet — create one with `curvet apps create <name>`" };
+  const base = `${v1Root(baseURL)}/developer/apps/${encodeURIComponent(app.id)}/api-keys`;
+  const headers = { "x-cli-token": token, "Content-Type": "application/json" };
+  const name = loginKeyName(deviceName);
+  try {
+    const listed = await fetch(base, { headers });
+    if (listed.ok) {
+      const keys = ((await listed.json()) as { data?: { id: string; name?: string; revokedAt?: string | null }[] }).data ?? [];
+      for (const k of keys) {
+        if (k.name === name && !k.revokedAt) await fetch(`${base}/${encodeURIComponent(k.id)}`, { method: "DELETE", headers });
+      }
+    }
+    const made = await fetch(base, { method: "POST", headers, body: JSON.stringify({ name }) });
+    const body = (await made.json().catch(() => ({}))) as { data?: { key?: string }; error?: string };
+    if (!made.ok || !body.data?.key) {
+      return { reason: body.error || `the server answered ${made.status}` };
+    }
+    const fresh = await loadConfig();
+    fresh.profiles[profileName] = { ...fresh.profiles[profileName], appKey: body.data.key };
+    await saveConfig(fresh);
+    return { key: body.data.key, appName: app.name };
+  } catch (e) {
+    return { reason: e instanceof Error ? e.message : String(e) };
   }
 }
 
