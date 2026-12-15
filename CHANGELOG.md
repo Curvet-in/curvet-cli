@@ -2,7 +2,7 @@
 
 All notable changes to `@curvet/cli` are documented here.
 
-## Unreleased
+## 0.15.0
 
 - **`curvet login` saves an API key when your account already has apps.** It used
   to save one only when it created your first app, so anyone who had made a key
