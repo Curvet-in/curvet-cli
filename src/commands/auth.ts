@@ -105,7 +105,7 @@ export function authCommand(): Command {
           pc.dim("Paste your key(s) — leave blank to skip. Keys are stored in ") +
             pc.dim(configPath()),
         );
-        appKey = (await promptSecret("App key (app_…): ")) || undefined;
+        appKey = (await promptSecret("API key (sk_curvet_… or app_…): ")) || undefined;
         enterpriseKey = (await promptSecret("Enterprise key (cvent_ent_…): ")) || undefined;
       }
       if (!appKey && !enterpriseKey) {
@@ -113,8 +113,8 @@ export function authCommand(): Command {
         process.exit(1);
       }
 
-      if (appKey && !/^(app_|cvt_app_)/.test(appKey)) {
-        console.log(warn(`app key doesn't start with app_ — double-check it's the right kind`));
+      if (appKey && !/^(sk_curvet_|app_|cvt_app_)/.test(appKey)) {
+        console.log(warn(`API key doesn't start with sk_curvet_ — double-check it's the right kind`));
       }
       if (enterpriseKey && !enterpriseKey.startsWith("cvent_ent_")) {
         console.log(warn("enterprise key doesn't start with cvent_ent_ — double-check it"));

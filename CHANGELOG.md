@@ -2,6 +2,25 @@
 
 All notable changes to `@curvet/cli` are documented here.
 
+## Unreleased
+
+- **`curvet login` saves an API key when your account already has apps.** It used
+  to save one only when it created your first app, so anyone who had made a key
+  in the console first came away signed in and still got "This command needs an
+  app key" from `chat`, `image` and `balance`. Login now makes a secret key
+  (`sk_curvet_…`) named `cli: <this machine>` on your "CLI" app (or your first
+  app), billed like the login (the Bill to you picked when approving it), and
+  saves it. Logging in again on the same machine revokes that machine's previous
+  key first, so they don't pile up. If it can't (an older server, no apps:keys),
+  it says so and how to add a key with `curvet auth login`.
+- **A secret key you saved yourself is no longer called "a different account's".**
+  Login checked a saved key only against your apps' legacy `app_` keys, so an
+  `sk_curvet_` key of your own was replaced on every login. It now asks the API
+  which app the key belongs to; no answer keeps the key.
+- **`sk_curvet_` keys are normal.** `curvet auth login` no longer warns that a key
+  "doesn't start with app_", its prompt reads `API key (sk_curvet_… or app_…)`,
+  and `curvet doctor` no longer flags the prefix.
+
 ## 0.14.0
 
 - **File access is on by default outside a project too.** It used to be on inside
