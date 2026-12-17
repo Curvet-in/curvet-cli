@@ -26,16 +26,112 @@ export function formatEta(eta?: string): string | undefined {
   return `eta ${Math.max(0, Math.round((ts - Date.now()) / 1000))}s`;
 }
 
-async function readStdin(): Promise<string> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
-  return Buffer.concat(chunks).toString("utf8");
+/** How long a non-TTY stdin may stay silent before we stop waiting for it. */
+export const STDIN_WAIT_WITH_ARGS_MS = 500;
+export const STDIN_WAIT_ALONE_MS = 5000;
+
+export interface StdinSource {
+  stream: NodeJS.ReadableStream & { destroy?: () => void; isTTY?: boolean };
+  isTTY?: boolean;
 }
 
-/** Combine the positional prompt with piped stdin, erroring when both are empty. */
-export async function readPrompt(words: string[]): Promise<string> {
-  const fromArgs = words.join(" ").trim();
-  const piped = process.stdin.isTTY ? "" : (await readStdin()).trim();
+/**
+ * Read a stream to EOF — but give up if it produces neither a byte nor EOF
+ * within `firstByteMs`. Resolves null on that timeout.
+ *
+ * The timeout only covers the *first* byte: a producer that has started
+ * writing (`slow-cmd | curvet chat`) is read to the end however long it takes.
+ * It exists for the caller whose stdin is a pipe nobody writes to or closes —
+ * a background subprocess, a cron job, a CI step — where reading to EOF
+ * would block forever.
+ */
+export function readStream(
+  stream: StdinSource["stream"],
+  firstByteMs?: number,
+): Promise<string | null> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let timer: NodeJS.Timeout | undefined;
+    const cleanup = () => {
+      if (timer) clearTimeout(timer);
+      stream.off("data", onData);
+      stream.off("end", onEnd);
+      stream.off("error", onError);
+    };
+    const onData = (chunk: Buffer | string) => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    };
+    const onEnd = () => {
+      cleanup();
+      resolve(Buffer.concat(chunks).toString("utf8"));
+    };
+    const onError = (err: Error) => {
+      cleanup();
+      reject(err);
+    };
+    stream.on("data", onData);
+    stream.once("end", onEnd);
+    stream.once("error", onError);
+    if (firstByteMs !== undefined) {
+      timer = setTimeout(() => {
+        cleanup();
+        // Stop reading so the open pipe no longer keeps the process alive.
+        stream.pause();
+        stream.destroy?.();
+        resolve(null);
+      }, firstByteMs);
+    }
+  });
+}
+
+function envWaitMs(): number | undefined {
+  const raw = process.env.CURVET_STDIN_TIMEOUT_MS;
+  if (raw === undefined || raw === "") return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : undefined;
+}
+
+/**
+ * Combine the positional prompt with piped stdin, erroring when both are empty.
+ *
+ * - A lone `-` among the words means "read stdin": it is read to EOF with no
+ *   timeout, as `cat -` would.
+ * - A TTY stdin is never read.
+ * - Any other stdin is read only if it has something to say: when it stays
+ *   silent (no byte and no EOF) for 500 ms — 5 s when there is no prompt
+ *   argument — it is ignored. `CURVET_STDIN_TIMEOUT_MS` overrides both.
+ */
+export async function readPrompt(
+  words: string[],
+  source: StdinSource = { stream: process.stdin, isTTY: process.stdin.isTTY },
+): Promise<string> {
+  const explicit = words.includes("-");
+  const fromArgs = words
+    .filter((w) => w !== "-")
+    .join(" ")
+    .trim();
+
+  let piped = "";
+  if (explicit) {
+    piped = (await readStream(source.stream)) ?? "";
+  } else if (!source.isTTY) {
+    const wait = envWaitMs() ?? (fromArgs ? STDIN_WAIT_WITH_ARGS_MS : STDIN_WAIT_ALONE_MS);
+    const read = await readStream(source.stream, wait);
+    if (read === null && !fromArgs) {
+      console.error(
+        `${pc.red("✘")} No prompt, and stdin sent nothing for ${wait}ms. ` +
+          "Pass the prompt as an argument, or `-` to wait for stdin.",
+      );
+      process.exit(1);
+    }
+    piped = read ?? "";
+  }
+  piped = piped.trim();
+
   const prompt = [fromArgs, piped].filter(Boolean).join("\n\n");
   if (!prompt) {
     console.error(`${pc.red("✘")} No prompt. Pass one as an argument or pipe text in.`);

@@ -2,6 +2,29 @@
 
 All notable changes to `@curvet/cli` are documented here.
 
+## Unreleased
+
+- **Commands no longer hang on an open, silent stdin.** `chat`, `image`, `video`,
+  `audio` and `3d` read stdin to EOF whenever it was not a terminal, so one run
+  from a background process (stdin a pipe nobody closes) blocked forever. Stdin
+  is now read only if it sends data or EOF within 500 ms (5 s with no prompt
+  argument; `CURVET_STDIN_TIMEOUT_MS` to change); once it starts it is read to
+  the end. `-` as the prompt waits for stdin with no limit.
+- **`curvet audio` takes music models.** `-m lyria-3.5` failed with "generates
+  audio; it cannot transcribe": its capability is `music`, and only `generation`
+  was accepted. The wrong-capability message no longer mentions transcription
+  when that is not what was asked.
+- **`--image <path|url>` on `video` and `image`**, for image-to-video and image
+  edit models. A local file is sent inline as a data URI.
+- **`--set key=value` on `video`, `audio` and `3d`** passes any model setting
+  (`seed`, `aspectRatio`, …) through; repeatable, values parsed as JSON.
+- **`--cost` / `--no-cost` on `video`, `audio`, `3d` and `jobs wait`**, as on
+  `chat` and `image`; `CURVET_NO_COST` and `showCost` now apply to them too.
+- **`--idempotency-key <key>` on `video`, `audio` and `3d`**: re-running with the
+  same key returns the job the first run started instead of a second, paid one.
+- A poll timeout now says the job is still running and billed, and points at
+  `curvet jobs wait <id>` instead of a re-run.
+
 ## 0.15.0
 
 - **`curvet login` saves an API key when your account already has apps.** It used
