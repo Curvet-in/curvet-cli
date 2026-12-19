@@ -24,6 +24,10 @@ All notable changes to `@curvet/cli` are documented here.
   same key returns the job the first run started instead of a second, paid one.
 - A poll timeout now says the job is still running and billed, and points at
   `curvet jobs wait <id>` instead of a re-run.
+- **Depends on `@curvet/sdk` 0.14.** Every `video`/`audio`/`3d` submit now
+  carries an `Idempotency-Key` and a timed-out or dropped submit is retried
+  with it, so a retry gets back the first job instead of a second, paid one.
+  A failed submit's error names the key to re-run with (`--idempotency-key`).
 
 ## 0.15.0
 
