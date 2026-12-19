@@ -2,7 +2,7 @@
 
 All notable changes to `@curvet/cli` are documented here.
 
-## Unreleased
+## 0.16.0
 
 - **Commands no longer hang on an open, silent stdin.** `chat`, `image`, `video`,
   `audio` and `3d` read stdin to EOF whenever it was not a terminal, so one run
