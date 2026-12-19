@@ -1,9 +1,9 @@
 import { Command } from "commander";
-import { resolveProfile } from "../config.js";
+import { loadConfig, resolveProfile, resolveShowCost } from "../config.js";
 import { makeClient, requireAppKey } from "../client.js";
 import { Progress } from "../progress.js";
 import { downloadTo, formatBytes } from "../download.js";
-import { formatEta, writeMediaCost } from "./shared.js";
+import { costFlagFrom, formatEta, writeMediaCost } from "./shared.js";
 import { printJson, ok, warn, table } from "../output.js";
 
 export function jobsCommand(): Command {
@@ -39,10 +39,13 @@ export function jobsCommand(): Command {
     .option("--poll-interval <ms>", "poll interval in ms", (v) => parseInt(v, 10))
     .option("--timeout <ms>", "give up polling after this long", (v) => parseInt(v, 10))
     .option("--quiet", "suppress the progress bar")
+    .option("--cost", "show the cost line even when disabled in config")
+    .option("--no-cost", "hide the cost line")
     .option("--json", "machine-readable output")
     .action(async (jobId: string, opts, cmd) => {
       const profile = await resolveProfile(cmd.optsWithGlobals().profile);
       requireAppKey(profile);
+      const showCost = resolveShowCost(await loadConfig(), costFlagFrom(cmd)) && !opts.json;
       const handle = makeClient(profile).jobs.handle(jobId);
 
       const progress = new Progress({ label: "job", enabled: !opts.quiet && !opts.json });
@@ -72,7 +75,7 @@ export function jobsCommand(): Command {
       } else {
         console.log(warn("Job completed without a media URL."));
       }
-      writeMediaCost(job, (job.metadata?.model as string) ?? "");
+      if (showCost) writeMediaCost(job, (job.metadata?.model as string) ?? "");
     });
 
   return jobs;

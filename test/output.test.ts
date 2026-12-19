@@ -90,3 +90,19 @@ describe("--json is JSONL", () => {
     expect(JSON.parse(out)).toEqual({ a: { b: 1 } });
   });
 });
+
+describe("formatError on a poll timeout", async () => {
+  const { JobTimeoutError, ConnectionError } = await import("@curvet/sdk");
+  const { formatError } = await import("../src/output.js");
+
+  it("points at `curvet jobs wait` instead of a re-run", () => {
+    const text = formatError(new JobTimeoutError("timed out", "job_9"));
+    expect(text).toContain("curvet jobs wait job_9");
+    expect(text).toMatch(/still running/);
+  });
+
+  it("offers the idempotency key when a submit's connection failed", () => {
+    const err = Object.assign(new ConnectionError("Request timed out"), { idempotencyKey: "k-1" });
+    expect(formatError(err)).toContain("--idempotency-key k-1");
+  });
+});

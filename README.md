@@ -399,7 +399,7 @@ It is on by default, including when stderr is not a terminal — a CI job's log
 should still record what it spent. To silence it, in precedence order:
 
 ```bash
-curvet chat "hi" --no-cost          # one call
+curvet chat "hi" --no-cost          # one call (chat, image, video, audio, 3d, jobs wait)
 CURVET_NO_COST=1 curvet chat "hi"   # one environment, e.g. a CI image
 curvet config set showCost false    # persistently
 ```
@@ -417,6 +417,38 @@ curvet video "a paper plane over a city" -o clip.mp4      # wait, with progress
 JOB=$(curvet video "..." --no-wait)                       # returns immediately
 curvet jobs wait "$JOB" -o clip.mp4                       # attach later
 ```
+
+When `--timeout` runs out, only the CLI stopped waiting: the job is still
+running, and billed. Pick it up with `curvet jobs wait <id>` rather than running
+the command again, which starts a second job. For scripts that may be re-run
+after a crash, pass `--idempotency-key` with a key you can recompute: a repeat
+with the same key (within 24 hours) returns the first job instead of a new one.
+
+```bash
+curvet video "..." --idempotency-key "reel-$TASK-video" -o clip.mp4
+```
+
+### Input images and model settings
+
+`video` and `image` take an input image with `--image` — a local file (sent
+inline as a data URI), an https URL, or a `data:` URI. That is what
+image-to-video models (`wan-2.7-i2v`, `wan-3.0`) and image edit models use.
+`video`, `audio` and `3d` also pass any model setting through with a repeatable
+`--set key=value`; values parse as JSON when they can (`seed=42` is a number).
+
+```bash
+curvet video -m wan-2.7-i2v --image still.png "slow push in" --set seed=42 -o clip.mp4
+curvet image -m ali-qwen-image-edit-plus --image photo.jpg "make it night" -o night.png
+curvet audio -m lyria-3.5 "lo-fi beat, 30 seconds" -o beat.mp3   # music models work too
+```
+
+### Prompts from stdin
+
+Piped text is combined with the prompt argument. A stdin that is not a terminal
+is read only if it says something: when it sends neither data nor EOF within
+500 ms (5 s with no prompt argument) it is ignored, so a CLI started from a
+background process whose stdin stays open no longer waits forever. Pass `-` to
+wait for stdin with no time limit; `CURVET_STDIN_TIMEOUT_MS` changes the wait.
 
 Find a workflow and learn its inputs without opening the builder — `show` prints
 the run command with the input flags already filled in:

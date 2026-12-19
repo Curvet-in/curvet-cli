@@ -25,8 +25,12 @@ export interface PickModelOptions {
   flag?: string;
   /** The model type this command generates. */
   type: ModelType;
-  /** What the command needs the model to *do* (default "generation"). */
-  capability?: ModelCapability;
+  /**
+   * What the command needs the model to *do* (default "generation"). A list
+   * accepts any of them — `curvet audio` takes speech and music models alike —
+   * and the first one listed is preferred when picking a default.
+   */
+  capability?: ModelCapability | ModelCapability[];
   /** The profile's stored default, honoured for chat only. */
   defaultModel?: string;
 }
@@ -39,6 +43,7 @@ function capabilityOf(model: ModelInfo): ModelCapability {
 const COMMAND_FOR: Record<string, string> = {
   transcription: "curvet stt <file>",
   generation: "curvet audio",
+  music: "curvet audio",
 };
 
 /**
@@ -48,17 +53,19 @@ const COMMAND_FOR: Record<string, string> = {
  * it transcribes rather than speaks, and without this check the CLI submits the
  * job and only fails once the request has been made.
  */
-function wrongCapability(model: ModelInfo, wanted: ModelCapability): string {
+function wrongCapability(model: ModelInfo, wanted: ModelCapability[]): string {
   const has = capabilityOf(model);
   const what =
     has === "transcription"
       ? `${model.id} is a speech-to-text model — it transcribes audio rather than generating it.`
-      : `${model.id} generates ${model.type}; it cannot transcribe.`;
+      : wanted.includes("transcription")
+        ? `${model.id} generates ${model.type}; it cannot transcribe.`
+        : `${model.id} is a ${has} model, and this command takes ${wanted.join(" or ")} models.`;
   const instead = COMMAND_FOR[has];
   return [
     what,
     instead ? `Use \`${instead} -m ${model.id}\` instead.` : "",
-    `List the right ones with \`curvet models --capability ${wanted}\`.`,
+    `List the right ones with \`curvet models --capability ${wanted[0]}\`.`,
   ]
     .filter(Boolean)
     .join("\n  ");
@@ -115,13 +122,14 @@ export async function pickModelInfo(
   options: PickModelOptions,
 ): Promise<ModelInfo | undefined> {
   const { flag, type, defaultModel } = options;
-  const capability = options.capability ?? "generation";
+  const wanted = ([] as ModelCapability[]).concat(options.capability ?? "generation");
+  const capability = wanted.join(" or ");
 
   if (!flag) {
     if (type === "chat" && defaultModel) return undefined;
-    const models = (await catalogue.runnable(type)).filter(
-      (m) => capabilityOf(m) === capability,
-    );
+    const runnable = await catalogue.runnable(type);
+    // Preference follows the order of `wanted`, then catalogue order.
+    const models = wanted.flatMap((cap) => runnable.filter((m) => capabilityOf(m) === cap));
     if (models.length === 0) {
       throw new Error(
         `No ${type} models with ${capability} support are available to this app — ` +
@@ -134,7 +142,7 @@ export async function pickModelInfo(
   const runnable = await catalogue.runnable();
   const model = runnable.find((m) => m.id === flag);
   if (!model) throw new Error(unusable(flag, type, await catalogue.all()));
-  if (capabilityOf(model) !== capability) throw new Error(wrongCapability(model, capability));
+  if (!wanted.includes(capabilityOf(model))) throw new Error(wrongCapability(model, wanted));
   if (model.type !== type) {
     throw new Error(
       `${flag} is a ${model.type} model, so it cannot be used here. ` +

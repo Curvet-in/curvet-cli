@@ -79,6 +79,46 @@ describe("pickModel", () => {
     ).rejects.toThrow(/cannot transcribe/);
   });
 
+  // `curvet audio -m lyria-3.5` used to fail with "it cannot transcribe":
+  // music models carry capability "music", and only "generation" was accepted.
+  describe("music models on curvet audio", () => {
+    const MUSIC = model({ id: "lyria-3.5", type: "audio", capability: "music" });
+    const withMusic: Catalogue = {
+      runnable: async (type) =>
+        [...RUNNABLE, MUSIC].filter((m) => !type || m.type === type),
+      all: async () => [...RUNNABLE, MUSIC],
+    };
+    const AUDIO = { type: "audio", capability: ["generation", "music"] } as const;
+
+    it("accepts a music model when the command takes music", async () => {
+      expect(
+        await pickModel(withMusic, { ...AUDIO, capability: [...AUDIO.capability], flag: "lyria-3.5" }),
+      ).toBe("lyria-3.5");
+    });
+
+    it("still prefers speech when defaulting", async () => {
+      expect(await pickModel(withMusic, { ...AUDIO, capability: [...AUDIO.capability] })).toBe(
+        "ali-qwen3-tts-flash",
+      );
+    });
+
+    it("still rejects a transcription model", async () => {
+      await expect(
+        pickModel(withMusic, { ...AUDIO, capability: [...AUDIO.capability], flag: "whisper-large-v3" }),
+      ).rejects.toThrow(/speech-to-text/);
+    });
+
+    it("does not claim a music model 'cannot transcribe' when generation was wanted", async () => {
+      const err = await pickModel(withMusic, {
+        type: "audio",
+        capability: "generation",
+        flag: "lyria-3.5",
+      }).catch((e: Error) => e);
+      expect((err as Error).message).toMatch(/lyria-3.5 is a music model/);
+      expect((err as Error).message).not.toMatch(/transcribe/);
+    });
+  });
+
   it("rejects a model of the wrong type", async () => {
     await expect(pickModel(catalogue, { flag: "gpt-5.5", type: "image" })).rejects.toThrow(
       /is a chat model/,

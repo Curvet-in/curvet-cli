@@ -1,12 +1,13 @@
 import { Command } from "commander";
 import pc from "picocolors";
-import type { Curvet, MediaParamsBase, MediaResource, ModelType } from "@curvet/sdk";
-import { resolveProfile } from "../config.js";
+import type { Curvet, MediaParamsBase, MediaResource, ModelCapability, ModelType } from "@curvet/sdk";
+import { loadConfig, resolveProfile, resolveShowCost } from "../config.js";
+import { collectSetting, resolveImageInput } from "../mediaInput.js";
 import { makeClient, requireAppKey } from "../client.js";
 import { catalogueFor, pickModel } from "../models.js";
 import { Progress } from "../progress.js";
 import { downloadTo, extensionFor, formatBytes } from "../download.js";
-import { formatEta, readPrompt, writeMediaCost } from "./shared.js";
+import { costFlagFrom, formatEta, readPrompt, writeMediaCost } from "./shared.js";
 import { printJson, ok, warn } from "../output.js";
 
 interface MediaSpec {
@@ -16,6 +17,10 @@ interface MediaSpec {
   /** Extension used when the URL carries none. */
   fallbackExt: string;
   resource: (client: Curvet) => MediaResource<MediaParamsBase>;
+  /** Capabilities a model may have to be used here (default ["generation"]). */
+  capabilities?: ModelCapability[];
+  /** Whether `--image` (an input image: image-to-video and the like) applies. */
+  acceptsImage?: boolean;
   /** Extra flags this modality accepts. */
   flags?: (cmd: Command) => void;
   /** Map parsed flags onto request params. */
@@ -28,6 +33,7 @@ const SPECS: MediaSpec[] = [
     describe: "Generate a video (async; polls to completion)",
     fallbackExt: ".mp4",
     resource: (c) => c.video as unknown as MediaResource<MediaParamsBase>,
+    acceptsImage: true,
     flags: (cmd) => {
       cmd
         .option("--mode <mode>", "text_to_video or image_to_video")
@@ -41,6 +47,8 @@ const SPECS: MediaSpec[] = [
     describe: "Generate audio (async; polls to completion)",
     fallbackExt: ".mp3",
     resource: (c) => c.audio as unknown as MediaResource<MediaParamsBase>,
+    // Speech and music both come from /audio; only transcription models don't.
+    capabilities: ["generation", "music"],
     flags: (cmd) => {
       cmd.option("--voice <voice>", "voice id");
     },
@@ -69,29 +77,64 @@ function buildCommand(spec: MediaSpec): Command {
     .option("--poll-interval <ms>", "poll interval in ms", (v) => parseInt(v, 10))
     .option("--timeout <ms>", "give up polling after this long", (v) => parseInt(v, 10))
     .option("--quiet", "suppress the progress bar")
+    .option(
+      "--idempotency-key <key>",
+      "re-running with the same key (within 24h) returns the job it started instead of a new one",
+    )
+    .option(
+      "--set <key=value>",
+      "extra model setting sent as-is, e.g. --set seed=42 (repeatable; values parse as JSON when they can)",
+      collectSetting,
+    )
+    .option("--cost", "show the cost line even when disabled in config")
+    .option("--no-cost", "hide the cost line (also: CURVET_NO_COST=1, or `curvet config set showCost false`)")
     .option("--json", "machine-readable output");
 
+  if (spec.acceptsImage) {
+    cmd.option(
+      "--image <path|url>",
+      "input image: a local file (sent inline as a data URI), an https URL, or a data: URI",
+    );
+  }
   spec.flags?.(cmd);
 
   cmd.action(async (promptWords: string[], opts, self) => {
     const profile = await resolveProfile(self.optsWithGlobals().profile);
     requireAppKey(profile);
 
+    const config = await loadConfig();
+    const showCost = resolveShowCost(config, costFlagFrom(self)) && !opts.json;
+    // Resolve the image before anything is submitted, so a bad path costs nothing.
+    const image = opts.image ? await resolveImageInput(opts.image) : undefined;
+
     const prompt = await readPrompt(promptWords);
     const client = makeClient(profile);
-    // `audio` covers both directions in the catalogue, so ask for a generation
+    // `audio` covers both directions in the catalogue, so ask for a generating
     // model explicitly — otherwise `-m whisper-large-v3` submits a job that
     // cannot succeed, and the default could drift onto a transcription model.
     const model = await pickModel(catalogueFor(profile, client), {
       flag: opts.model,
       type: spec.name as ModelType,
-      capability: "generation",
+      capability: spec.capabilities ?? "generation",
     });
     const resource = spec.resource(client);
-    const params = compact({ model, prompt, ...(spec.params?.(opts) ?? {}) }) as MediaParamsBase;
+    // --set goes last so it can override any dedicated flag.
+    const params = compact({
+      model,
+      prompt,
+      image,
+      ...(spec.params?.(opts) ?? {}),
+      ...(opts.set ?? {}),
+    }) as MediaParamsBase;
+
+    // Sent as a header so it works with any SDK version; the SDK otherwise
+    // generates one per submit.
+    const requestOptions = opts.idempotencyKey
+      ? { headers: { "Idempotency-Key": String(opts.idempotencyKey) } }
+      : {};
 
     if (opts.wait === false) {
-      const submitted = await resource.submit(params);
+      const submitted = await resource.submit(params, requestOptions);
       if (opts.json) {
         printJson(submitted);
         return;
@@ -116,6 +159,7 @@ function buildCommand(spec: MediaSpec): Command {
     let job;
     try {
       job = await resource.generate(params, {
+        ...requestOptions,
         pollIntervalMs: opts.pollInterval,
         pollTimeoutMs: opts.timeout,
         onProgress: (percent, eta) => progress.update(percent, formatEta(eta)),
@@ -145,7 +189,7 @@ function buildCommand(spec: MediaSpec): Command {
       console.log(warn("Job completed without a media URL."));
     }
 
-    writeMediaCost(job, model);
+    if (showCost) writeMediaCost(job, model);
   });
 
   return cmd;

@@ -6,6 +6,7 @@ import {
   RateLimitError,
   InsufficientBalanceError,
   ConnectionError,
+  JobTimeoutError,
 } from "@curvet/sdk";
 
 export const isTTY = process.stdout.isTTY === true;
@@ -142,16 +143,39 @@ export function formatError(err: unknown): string {
       err.retryAfterMs != null ? ` Retry in ~${Math.ceil(err.retryAfterMs / 1000)}s.` : "";
     return fail(`Hit the ${kind} (${err.used ?? "?"}/${err.limit ?? "?"}).${retry}`);
   }
+  if (err instanceof JobTimeoutError) {
+    return [
+      fail(`Stopped waiting for job ${err.jobId}; it is still running on the server, and billed.`),
+      pc.dim(`  Resume it with \`curvet jobs wait ${err.jobId}\` (add -o to save the result).`),
+      pc.dim("  Re-running this command would start, and charge for, a second job."),
+    ].join("\n");
+  }
   if (err instanceof ConnectionError) {
     return [
       fail(`Could not reach the Curvet API: ${err.message}`),
       pc.dim("  Check your network and base URL (`curvet doctor`)."),
-    ].join("\n");
+      idempotencyLine(err),
+    ]
+      .filter(Boolean)
+      .join("\n");
   }
   if (err instanceof CurvetError) {
-    return [fail(err.message), requestIdLine(err)].filter(Boolean).join("\n");
+    return [fail(err.message), requestIdLine(err), idempotencyLine(err)].filter(Boolean).join("\n");
   }
   return fail(err instanceof Error ? err.message : String(err));
+}
+
+/**
+ * A media submit that failed without a clear refusal may have started a job.
+ * The SDK (0.15+) puts the request's Idempotency-Key on the error; re-sending
+ * with it returns that job instead of starting another.
+ */
+function idempotencyLine(err: CurvetError): string {
+  const key = (err as CurvetError & { idempotencyKey?: string }).idempotencyKey;
+  if (!key || (err.status !== undefined && err.status < 500)) return "";
+  return pc.dim(
+    `  A job may have started anyway: re-run with --idempotency-key ${key} to pick it up instead of starting another.`,
+  );
 }
 
 function requestIdLine(err: CurvetError): string {
